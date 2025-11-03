@@ -1,0 +1,172 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Smart Switch - Cloud</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <style>
+    body{background:black;color:white;font-family:Inter,Arial;text-align:center;padding:20px}
+    h1{margin-bottom:6px}
+    .card{display:inline-block;background:#111;padding:16px;border-radius:12px;box-shadow:0 6px 18px rgba(0,0,0,.6);margin:8px}
+    .switch{position:relative;display:inline-block;width:60px;height:34px}
+    .switch input{opacity:0;width:0;height:0}
+    .slider{position:absolute;cursor:pointer;top:0;left:0;right:0;bottom:0;background:#555;transition:.4s;border-radius:34px}
+    .slider:before{position:absolute;content:'';height:26px;width:26px;left:4px;bottom:4px;background:white;transition:.4s;border-radius:50%}
+    input:checked+.slider{background:#2196F3}
+    input:checked+.slider:before{transform:translateX(26px)}
+    .row{display:flex;flex-wrap:wrap;justify-content:center;gap:12px}
+    .small{font-size:13px;color:#aaa}
+    .form-inline{display:flex;gap:8px;align-items:center;justify-content:center;flex-wrap:wrap}
+    input[type=time]{background:#222;color:white;border:1px solid #333;padding:6px;border-radius:6px}
+    button{background:#2196F3;border:none;padding:8px 12px;border-radius:6px;color:white;cursor:pointer}
+    .sensor{font-size:16px;margin:6px}
+  </style>
+  <script src="/socket.io/socket.io.js"></script>
+</head>
+<body>
+  <h1>Smart Home - Cloud</h1>
+  <div id="loginCard" class="card">
+    <h3>Login</h3>
+    <input id="password" type="password" placeholder="Password">
+    <button onclick="login()">Login</button>
+    <p class="small">Password stored only in localStorage for session (change on server ideally).</p>
+  </div>
+
+  <div id="main" style="display:none">
+    <div class="card" style="width:420px">
+      <div class="sensor" id="timeNow"></div>
+      <div class="sensor" id="sensorData">Temperature: -- °C | Humidity: -- % | Gas: --</div>
+      <div class="small">Last sensor update: <span id="sensorTime">--</span></div>
+    </div>
+
+    <div id="switches" class="row"></div>
+
+    <div class="card" style="width:720px;margin-top:12px">
+      <h3>Schedules</h3>
+      <div id="scheduleList"></div>
+      <div style="margin-top:10px">
+        <button onclick="saveSchedules()">Save All Schedules</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+const API = ""; // same origin (server serves frontend). If using other domain, put full URL.
+const outputs = [23,22,21,19,18,5,25,26,27,32,33,14];
+
+let socket = io(); // connects to same origin socket.io
+let password = localStorage.getItem("sh_password") || null;
+if (password) showMain();
+
+socket.on("connect", ()=>console.log("socket connected", socket.id));
+socket.on("initial", data => {
+  // build UI
+  buildSwitches(data.devices);
+  buildSchedules(data.schedules);
+  updateSensors(data.sensors);
+});
+socket.on("deviceUpdate", d => {
+  const btn = document.getElementById('btn' + d.pin);
+  if (btn) btn.checked = d.state;
+});
+socket.on("sensorUpdate", s => updateSensors(s));
+socket.on("scheduleUpdate", ({pin, schedule}) => {
+  // update schedule fields
+  const onEl = document.getElementById('on' + pin);
+  const offEl = document.getElementById('off' + pin);
+  const enEl = document.getElementById('en' + pin);
+  if (onEl) onEl.value = schedule.on;
+  if (offEl) offEl.value = schedule.off;
+  if (enEl) enEl.checked = schedule.enabled;
+});
+
+function login() {
+  password = document.getElementById('password').value;
+  if (!password) return alert("Enter password");
+  localStorage.setItem("sh_password", password);
+  showMain();
+}
+
+function showMain(){
+  document.getElementById('loginCard').style.display = 'none';
+  document.getElementById('main').style.display = 'block';
+}
+
+function buildSwitches(deviceStates){
+  const container = document.getElementById('switches');
+  container.innerHTML = "";
+  for (const pin of outputs){
+    const state = deviceStates[pin] || false;
+    const card = document.createElement('div');
+    card.className = "card";
+    card.style.width = "210px";
+    card.innerHTML = `
+      <div><strong>GPIO ${pin}</strong></div>
+      <label class="switch">
+        <input type="checkbox" id="btn${pin}" ${state ? "checked":""} onchange="togglePin(${pin})">
+        <span class="slider"></span>
+      </label>
+      <div class="small">Pin ${pin}</div>
+    `;
+    container.appendChild(card);
+  }
+}
+
+function buildSchedules(schedules){
+  const el = document.getElementById('scheduleList');
+  el.innerHTML = "";
+  for (const pin of outputs){
+    const s = schedules[pin] || {on:"00:00", off:"00:00", enabled:false};
+    const row = document.createElement('div');
+    row.style = "display:flex;gap:8px;align-items:center;justify-content:center;margin:6px";
+    row.innerHTML = `
+      <div style="width:110px"><strong>GPIO ${pin}</strong></div>
+      ON <input type="time" id="on${pin}" value="${s.on}">
+      OFF <input type="time" id="off${pin}" value="${s.off}">
+      <label class="small">Enable <input type="checkbox" id="en${pin}" ${s.enabled ? "checked":""}></label>
+    `;
+    el.appendChild(row);
+  }
+}
+
+function updateSensors(s){
+  document.getElementById('sensorData').innerText =
+    `Temperature: ${s.temperature ?? "--"} °C | Humidity: ${s.humidity ?? "--"} % | Gas: ${s.mq ?? "--"}`;
+  document.getElementById('sensorTime').innerText = s.lastUpdated ? new Date(s.lastUpdated).toLocaleString() : "--";
+}
+
+async function togglePin(pin){
+  const btn = document.getElementById('btn' + pin);
+  const state = btn.checked;
+  try {
+    await fetch('/api/control', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-password': password },
+      body: JSON.stringify({ pin, state })
+    });
+  } catch (e){ console.error(e); alert("Failed to send control"); }
+}
+
+async function saveSchedules(){
+  const promises = [];
+  for (const pin of outputs){
+    const on = document.getElementById('on' + pin).value;
+    const off = document.getElementById('off' + pin).value;
+    const enabled = document.getElementById('en' + pin).checked;
+    promises.push(fetch('/api/setSchedule',{
+      method:'POST',
+      headers: {'Content-Type':'application/json','x-password': password},
+      body: JSON.stringify({ pin, on, off, enabled })
+    }));
+  }
+  await Promise.all(promises);
+  alert("Schedules saved");
+}
+
+// Update clock display
+setInterval(()=> {
+  document.getElementById('timeNow').innerText = new Date().toLocaleString();
+},1000);
+</script>
+</body>
+</html>
